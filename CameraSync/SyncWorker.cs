@@ -1,4 +1,5 @@
 using MediaDevices;
+using System.Collections.Concurrent;
 using System.Globalization;
 
 namespace CameraSync;
@@ -7,6 +8,10 @@ internal sealed class SyncWorker(Func<int> takeRequest, CancellationToken token)
 {
     private volatile string status = "Waiting for camera";
     public string Status => status;
+    public ConcurrentQueue<SyncNotice> Notices { get; } = new();
+
+    private void Notify(string title, string message, ToolTipIcon icon = ToolTipIcon.Info) =>
+        Notices.Enqueue(new SyncNotice(title, message, icon));
 
     internal static void Log(string message)
     {
@@ -19,44 +24,95 @@ internal sealed class SyncWorker(Func<int> takeRequest, CancellationToken token)
     public void Run()
     {
         bool completed = false;
+        bool started = false;
+        bool errorNotified = false;
+        bool detectionErrorNotified = false;
+        bool? inspectionMode = null;
         int pendingMode = 0;
+        int totalAdded = 0;
         DateTime retryAfter = DateTime.MinValue;
+
+        void ResetSession()
+        {
+            completed = false;
+            started = false;
+            errorNotified = false;
+            inspectionMode = null;
+            totalAdded = 0;
+            retryAfter = DateTime.MinValue;
+        }
+
         while (!token.IsCancellationRequested)
         {
             MediaDevice[] devices = [];
             try
             {
-                var settings = Settings.Load();
                 int manual = takeRequest();
-                if (manual != 0) { pendingMode = manual; completed = false; retryAfter = DateTime.MinValue; }
+                if (manual != 0)
+                {
+                    ResetSession();
+                    pendingMode = manual;
+                }
+
+                var settings = Settings.Load();
                 devices = MediaDevice.GetDevices().ToArray();
                 var match = Normalize(settings.CameraName);
                 if (match.Length == 0) throw new InvalidOperationException("Camera name is empty.");
                 var matching = devices.Where(d => Normalize(d.FriendlyName ?? "").Contains(match)).ToArray();
+                detectionErrorNotified = false;
+
                 if (matching.Length == 0)
                 {
-                    completed = false;
+                    // Keep a manual request made before connection, but end a disconnected session.
+                    if (started || completed) pendingMode = 0;
+                    ResetSession();
                     status = "Waiting for camera";
-                    if (manual == 0 && pendingMode != 2) pendingMode = 0;
                 }
                 else if (matching.Length > 1)
+                {
                     status = "Multiple matching cameras; disconnect extras";
+                }
                 else if (!completed && DateTime.UtcNow >= retryAfter)
                 {
-                    bool inspect = pendingMode == 2 || string.IsNullOrWhiteSpace(settings.Destination)
-                        || (!settings.AutoSync && pendingMode != 1);
-                    // Retain the requested mode across retries, including read-only inspection.
-                    pendingMode = inspect ? 2 : 1;
-                    try
+                    if (pendingMode == 0 && !settings.AutoSync && !started)
                     {
-                        Import(matching[0], settings, inspect);
-                        completed = true;
-                        pendingMode = 0;
+                        status = "Camera connected; auto-sync disabled";
                     }
-                    catch
+                    else
                     {
-                        retryAfter = DateTime.UtcNow.AddSeconds(30);
-                        throw;
+                        // Once an inspection starts, retries must never switch it into a write.
+                        bool inspect = inspectionMode ?? (pendingMode == 2 || string.IsNullOrWhiteSpace(settings.Destination));
+                        inspectionMode = inspect;
+                        if (!started)
+                        {
+                            started = true;
+                            if (!inspect)
+                                Notify("Sync started", $"{matching[0].FriendlyName}: importing to NAS.");
+                        }
+
+                        try
+                        {
+                            var result = Import(matching[0], settings, inspect, () => totalAdded++);
+                            completed = true;
+                            pendingMode = 0;
+                            if (!inspect)
+                                Notify("Sync completed", $"{totalAdded} new files imported. {result.Skipped} duplicates in the final scan. {result.Roots} storage roots.");
+                            else
+                                Notify("Inspection completed", $"{result.Roots} storage roots; {result.Found} media files. See logs for details.");
+                        }
+                        catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
+                        catch (Exception e)
+                        {
+                            status = "Error; retrying in 30 seconds";
+                            retryAfter = DateTime.UtcNow.AddSeconds(30);
+                            TryLog(e);
+                            if (!errorNotified)
+                            {
+                                Notify(inspect ? "Inspection error" : "Sync error",
+                                    "See logs. Retrying while the camera remains connected.", ToolTipIcon.Error);
+                                errorNotified = true;
+                            }
+                        }
                     }
                 }
             }
@@ -64,7 +120,12 @@ internal sealed class SyncWorker(Func<int> takeRequest, CancellationToken token)
             catch (Exception e)
             {
                 status = "Error; see logs";
-                try { Log(e.ToString()); } catch { /* log unavailable */ }
+                TryLog(e);
+                if (!detectionErrorNotified)
+                {
+                    Notify("Camera detection error", "See logs for details.", ToolTipIcon.Error);
+                    detectionErrorNotified = true;
+                }
             }
             finally
             {
@@ -75,7 +136,14 @@ internal sealed class SyncWorker(Func<int> takeRequest, CancellationToken token)
         }
     }
 
-    private void Import(MediaDevice device, Settings settings, bool inspect)
+    private static void TryLog(Exception error)
+    {
+        try { Log(error.ToString()); } catch { /* log unavailable */ }
+    }
+
+    private sealed record ImportResult(int Roots, int Found, int Skipped);
+
+    private ImportResult Import(MediaDevice device, Settings settings, bool inspect, Action onAdded)
     {
         status = inspect ? "Inspecting camera" : "Connecting";
         Log($"Device: {device.FriendlyName}; inspect={inspect}");
@@ -112,7 +180,7 @@ internal sealed class SyncWorker(Func<int> takeRequest, CancellationToken token)
                             {
                                 device.DownloadFile(file.FullName, output);
                             }, token);
-                            if (copied) added++; else skipped++;
+                            if (copied) { added++; onAdded(); } else skipped++;
                         }
                         catch (OperationCanceledException) { throw; }
                         catch (Exception e) { errors++; Log($"File {file.FullName}: {e}"); }
@@ -125,7 +193,10 @@ internal sealed class SyncWorker(Func<int> takeRequest, CancellationToken token)
             Log(summary);
             if (errors > 0) throw new IOException(summary);
             status = inspect ? $"Inspect: {roots.Length} roots, {found} files" : $"Done: {added} new, {skipped} duplicate";
+            return new ImportResult(roots.Length, found, skipped);
         }
         finally { device.Disconnect(); }
     }
 }
+
+internal sealed record SyncNotice(string Title, string Message, ToolTipIcon Icon);
