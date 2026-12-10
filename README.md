@@ -16,11 +16,14 @@ Or download the Windows build artifact from GitHub Actions, extract the entire d
 The application lives in the notification area. Right-click its icon:
 - **Settings**: enter an existing UNC path (e.g. `\\nas\photos\Nikon`) or mapped drive path. Windows handles SMB credentials. Enable/disable auto-sync and launch at sign-in independently.
 - **Inspect camera (read only)**: enumerate storage roots, files, sizes, timestamps; see logs. This is also the default when no NAS path is configured.
-- **Sync now**: manually request an import.
+- **Sync now**: manually import from a connected camera or registered SD readers.
+- **Verify and sync**: bypass the source cache and read all media again.
+- **Dashboard** (also double-click the tray icon): live file progress, last 200 sync attempts, and NAS folder/available capacity.
+- **Register SD card**: fallback for cameras that reject marker writes; select a removable drive previously synced through the camera.
 - **Open logs**: open `%LOCALAPPDATA%\CameraSync`.
 
 Default camera filter is "Z 5" (punctuation and spaces ignored); change it if Windows reports another name.
-Connect the powered-on Z5 via USB. The app polls WPD/PTP every five seconds, imports once per connection, and retries failed automatic imports after 30 seconds. It never deletes, moves, or edits camera objects.
+Connect the powered-on Z5 via USB. The app polls WPD/PTP every five seconds, imports once per connection, and retries failed automatic imports after 30 seconds. It never deletes, moves, or edits media objects; the only intended source write is an enrollment marker after successful import.
 
 ## Windows startup and notifications
 
@@ -35,12 +38,25 @@ Connect the powered-on Z5 via USB. The app polls WPD/PTP every five seconds, imp
 
 - Enumerate every WPD storage directory recursively; the Z5 must expose both physical cards through WPD.
 - Import NEF and JPEG independently, plus MOV/MP4/TIFF.
-- Compare full SHA-256 content hashes, not filenames, across both cards and past imports; SQLite history is stored locally.
+- Compare full SHA-256 content hashes across both cards and past imports; SQLite history is stored locally. On a registered card, its ID, relative path, size and modification time identify a cached source. The archived NAS file must still match its stored SHA-256 before skipping the source read. If metadata is missing or differs, or the NAS file was changed/deleted, read and hash the source again.
+- Metadata-only source identity is an optimization, not cryptographic proof of unchanged source contents. Use **Verify and sync** after editing source files or if same-size/same-timestamp changes are suspected.
 - Each file is downloaded locally, checked against the advertised size, hashed, copied to a NAS staging file, hash-verified, then renamed into the final archive. Existing files are never overwritten.
 - Archive layout: `YYYY/YYYY-MM-DD/DSC_0001.NEF`, based on WPD modification time (not yet EXIF capture time); unknown dates use `undated/`. Conflicting names get a hash suffix.
 - The NAS root must exist; offline NAS is an error. A failed transfer is not marked as imported.
-- Strict deduplication downloads files again on reconnect and checks matching NAS files. Fast metadata-based skip, index rebuild, multiple-PC coordination, detailed per-file progress counters and cancellation of blocking WPD calls are future work.
+- Unregistered camera storage uses full source hashing. Cards that reject marker creation cannot use the camera-side fast cache until the marker becomes readable. Index rebuild, multi-PC coordination, byte-level progress and cancellation of blocking WPD calls are future work.
 - Abrupt process termination can leave .partial files. No source deletion or reverse synchronization.
+
+## SD card reader
+
+After a successful camera import of a nonempty storage, Camera Sync attempts to write a 32-character random card identifier in `CAMSYNC.ID` at the storage root, verifies it through WPD, and records that ID on the PC. The marker does not contain credentials or NAS paths. Each card is registered independently. Only locally registered IDs on removable drives are auto-imported, and only the `DCIM` tree is scanned. Media are never removed from the card.
+
+Some PTP cameras refuse arbitrary file writes or hide the marker. In that case insert the card in a reader and choose **Register SD card**. The app requires at least one exact SHA-256 match against media previously processed through the camera for this NAS destination, and then writes the marker. Registration does not overwrite an existing marker. This is an explicit fallback, not proof of physical-card identity. Formatting a card removes its marker; enroll again. A different PC does not automatically trust these markers. Readers presenting cards as fixed disks are not auto-enumerated in this version.
+
+## Dashboard and NAS capacity
+
+The dashboard displays scan/import phase, current file, processed/total files, new/skipped/error counts, and up to 200 most recent import attempts (including retries). History is stored locally in `runs.jsonl`. Progress is file-based, not byte-based.
+
+NAS capacity is refreshed when opening the dashboard or pressing Refresh. Folder usage is the sum of logical file sizes (not filesystem allocated blocks), excluding staging and reparse points. Available/total capacity is reported by Windows/SMB and may reflect the share quota or backing volume, rather than a dedicated folder quota. The recursive usage scan runs off the UI thread and may take time; it does not run every poll.
 
 ## Immich
 
@@ -59,6 +75,9 @@ Create an External Library, add `/external/nikon` as its import path, exclude `*
 - Test both backup and RAW/JPEG split modes; ensure identical copies are stored once and different contents preserved.
 - Test interruption during transfer, NAS offline, filename collisions, and reconnect.
 - Check external library visibility and unchanged originals.
+- Verify marker creation/readback on each Z5 slot, then insert each card in the reader; ensure unrelated removable media are ignored.
+- Reconnect registered cards and confirm cached duplicates skip source reads, verify mode reads all files, and missing/modified NAS files are recovered.
+- Check dashboard progress/history and NAS capacity against Windows share properties.
 - Check start/completion/error notifications; disconnect the NAS and verify repeated retries do not produce repeated error balloons.
 - Check launch at Windows sign-in, disable it in Settings, and verify the startup registry entry is removed.
 
