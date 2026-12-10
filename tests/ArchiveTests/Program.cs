@@ -45,6 +45,12 @@ internal static class Program
 
     static void Main()
     {
+        Check(SourceDetection.IsNikonZ5Volume("NIKON Z 5"), "formatted Nikon SD label");
+        Check(!SourceDetection.IsNikonZ5Volume("NIKON Z 50"), "other model must not match");
+        Check(SourceDetection.IsCameraDevice(@"\\?\usb#vid_04b0&pid_1234#camera", "NIKON Z 5", "Z 5"), "actual Nikon USB camera");
+        Check(!SourceDetection.IsCameraDevice(@"\\?\swd#wpdbusenum#volume", "NIKON Z 5", "Z 5"), "WPD storage proxy must not scan as camera");
+        Check(!SourceDetection.IsCameraDevice(@"\\?\usbstor#disk", "NIKON Z 5", "Z 5"), "mass storage must not scan as camera");
+        Check(!SourceDetection.IsCameraDevice(@"\\?\usb#vid_1234&pid_5678", "NIKON Z 5", "Z 5"), "unrelated USB reader must not scan as Nikon camera");
         var work = Path.Combine(Path.GetTempPath(), "camera-sync-test-" + Guid.NewGuid().ToString("N"));
         var root = Path.Combine(work, "nas");
         Settings.DataDirectory = Path.Combine(work, "data");
