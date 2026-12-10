@@ -48,6 +48,7 @@ internal sealed class TrayApp : ApplicationContext
     private readonly CancellationTokenSource stop = new();
     private int request;
     private long nextNoticeAt;
+    private Dashboard? dashboard;
 
     public TrayApp()
     {
@@ -56,13 +57,16 @@ internal sealed class TrayApp : ApplicationContext
         var menu = new ContextMenuStrip();
         statusItem = new ToolStripMenuItem("Starting…") { Enabled = false };
         menu.Items.Add(statusItem);
+        menu.Items.Add("Dashboard…", null, (_, _) => ShowDashboard());
         menu.Items.Add("Settings…", null, (_, _) => EditSettings());
         menu.Items.Add("Sync now", null, (_, _) => Interlocked.Exchange(ref request, 1));
+        menu.Items.Add("Verify and sync (read all source files)", null, (_, _) => Interlocked.Exchange(ref request, 4));
+        menu.Items.Add("Register SD card…", null, (_, _) => RegisterCard());
         menu.Items.Add("Inspect camera (read only)", null, (_, _) => Interlocked.Exchange(ref request, 2));
         menu.Items.Add("Open logs", null, (_, _) => Process.Start(new ProcessStartInfo(Settings.DataDirectory) { UseShellExecute = true }));
         menu.Items.Add("Exit", null, (_, _) => ExitThread());
         icon = new NotifyIcon { Icon = SystemIcons.Application, Text = "Camera Sync", ContextMenuStrip = menu, Visible = true };
-        icon.DoubleClick += (_, _) => EditSettings();
+        icon.DoubleClick += (_, _) => ShowDashboard();
         uiTimer = new System.Windows.Forms.Timer { Interval = 500 };
         uiTimer.Tick += (_, _) =>
         {
@@ -81,6 +85,34 @@ internal sealed class TrayApp : ApplicationContext
         thread = new Thread(worker.Run) { IsBackground = true, Name = "WPD importer" };
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
+    }
+
+    private void ShowDashboard()
+    {
+        if (dashboard == null || dashboard.IsDisposed)
+        {
+            dashboard = new Dashboard(worker);
+            dashboard.Show();
+        }
+        else { dashboard.WindowState = FormWindowState.Normal; dashboard.Activate(); }
+    }
+
+    private void RegisterCard()
+    {
+        using var form = new Form { Text = "Register SD card", Width = 490, Height = 220,
+            StartPosition = FormStartPosition.CenterScreen };
+        var layout = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown,
+            WrapContents = false, Padding = new Padding(12) };
+        var drives = CardRegistry.Drives().Select(d => d.RootDirectory.FullName).ToArray();
+        var choice = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 380 };
+        choice.Items.AddRange(drives);
+        if (choice.Items.Count > 0) choice.SelectedIndex = 0;
+        var ok = new Button { Text = "Verify and register", AutoSize = true, DialogResult = DialogResult.OK, Enabled = drives.Length > 0 };
+        layout.Controls.Add(new Label { Text = "Select a removable SD card previously synced through the camera.\r\nA matching camera file is required; CAMSYNC.ID will be written.", AutoSize = true });
+        layout.Controls.Add(choice); layout.Controls.Add(ok);
+        form.Controls.Add(layout); form.AcceptButton = ok;
+        if (form.ShowDialog() == DialogResult.OK && choice.SelectedItem is string root)
+            worker.EnrollmentRequests.Enqueue(root);
     }
 
     private void EditSettings()
@@ -160,6 +192,7 @@ internal sealed class TrayApp : ApplicationContext
     protected override void ExitThreadCore()
     {
         stop.Cancel();
+        dashboard?.Close();
         uiTimer.Stop();
         icon.Visible = false;
         icon.Dispose();
