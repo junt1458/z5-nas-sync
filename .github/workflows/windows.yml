@@ -29,6 +29,8 @@ jobs:
           $version = [string]$project.Project.PropertyGroup.Version
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid release version: $version" }
           "version=$version" >> $env:GITHUB_OUTPUT
+      - name: Archive dedup regression tests
+        run: dotnet run --project tests/ArchiveTests/ArchiveTests.csproj -c Release
       - run: dotnet build CameraSync/CameraSync.csproj -c Release
       - run: dotnet publish CameraSync/CameraSync.csproj -c Release -r win-x64 --self-contained true -o publish
       - name: Build installer
