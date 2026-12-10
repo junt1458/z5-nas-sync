@@ -7,6 +7,9 @@ namespace CameraSync;
 
 internal static class Program
 {
+    private static readonly Lazy<Icon> IconResource = new(() => Icon.ExtractAssociatedIcon(Application.ExecutablePath) ?? SystemIcons.Application);
+    internal static Icon AppIcon => IconResource.Value;
+
     [STAThread]
     static int Main(string[] args)
     {
@@ -85,7 +88,7 @@ internal sealed class TrayApp : ApplicationContext
                 return;
             ExitThread();
         });
-        icon = new NotifyIcon { Icon = SystemIcons.Application, Text = "Camera Sync", ContextMenuStrip = menu, Visible = true };
+        icon = new NotifyIcon { Icon = Program.AppIcon, Text = "Camera Sync", ContextMenuStrip = menu, Visible = true };
         icon.DoubleClick += (_, _) => ShowDashboard();
         uiTimer = new System.Windows.Forms.Timer { Interval = 500 };
         uiTimer.Tick += (_, _) =>
@@ -109,7 +112,7 @@ internal sealed class TrayApp : ApplicationContext
 
     private static void OpenUpdates()
     {
-        try { Process.Start(new ProcessStartInfo("https://github.com/junt1458/camera-sync/releases/latest") { UseShellExecute = true }); }
+        try { Process.Start(new ProcessStartInfo("https://github.com/junt1458/z5-nas-sync/releases/latest") { UseShellExecute = true }); }
         catch (Exception e) { MessageBox.Show(e.Message, "Could not open updates"); }
     }
 
@@ -125,7 +128,7 @@ internal sealed class TrayApp : ApplicationContext
 
     private void RegisterCard()
     {
-        using var form = new Form { Text = "Register SD card", Width = 490, Height = 220,
+        using var form = new Form { Text = "Register SD card", Icon = Program.AppIcon, Width = 490, Height = 220,
             StartPosition = FormStartPosition.CenterScreen };
         var layout = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.TopDown,
             WrapContents = false, Padding = new Padding(12) };
@@ -146,7 +149,7 @@ internal sealed class TrayApp : ApplicationContext
         Settings current;
         try { current = Settings.Load(); }
         catch (Exception e) { MessageBox.Show(e.Message, "Invalid settings"); return; }
-        using var form = new Form { Text = "Camera Sync settings", Width = 560, Height = 280, StartPosition = FormStartPosition.CenterScreen };
+        using var form = new Form { Text = "Camera Sync settings", Icon = Program.AppIcon, Width = 560, Height = 280, StartPosition = FormStartPosition.CenterScreen };
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 5, Padding = new Padding(12) };
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, 120));
         layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));

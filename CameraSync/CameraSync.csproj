@@ -1,7 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
-    <Version>0.1.3</Version>
+    <Version>0.1.4</Version>
+    <ApplicationIcon>Assets/CameraSync.ico</ApplicationIcon>
     <Product>Camera Sync</Product>
     <AssemblyTitle>Camera Sync</AssemblyTitle>
     <TargetFramework>net8.0-windows</TargetFramework>

@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>CameraSync</title>
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="#14243b"/>
+  <path d="M61 78H83L95 59H151L163 78H195Q211 78 211 94V173Q211 189 195 189H61Q45 189 45 173V94Q45 78 61 78Z" fill="#f5f8fc"/>
+  <circle cx="128" cy="133" r="43" fill="#14243b"/>
+  <circle cx="128" cy="133" r="23" fill="#243a53"/>
+  <circle cx="190" cy="96" r="7" fill="#14243b"/>
+  <g fill="#30d5be" stroke="#30d5be" stroke-linecap="round" stroke-width="9">
+    <path d="M97 131A31 31 0 0 1 150 111" fill="none"/>
+    <path d="M159 135A31 31 0 0 1 106 155" fill="none"/>
+    <path d="M155 97V119H133Z" stroke="none"/>
+    <path d="M101 169V147H123Z" stroke="none"/>
+  </g>
+</svg>

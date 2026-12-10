@@ -93,6 +93,7 @@ internal sealed class Dashboard : Form
     public Dashboard(SyncWorker worker)
     {
         this.worker = worker;
+        Icon = Program.AppIcon;
         Text = "Camera Sync — Dashboard"; Width = 1000; Height = 580;
         StartPosition = FormStartPosition.CenterScreen;
         var layout = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 1, RowCount = 6, Padding = new Padding(12) };

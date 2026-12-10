@@ -1,11 +1,13 @@
 # Camera Sync
 
+<img src="CameraSync/Assets/CameraSync.svg" alt="CameraSync icon" width="96" height="96">
+
 Nikon Z5 → Windows 10/11 → Samba NAS → Immich external library.
 Initial prototype; verify both camera storage roots on actual hardware before trusting unattended import.
 
 ## Install / update / uninstall (Windows x64)
 
-1. Open [GitHub Releases](https://github.com/junt1458/z5-nas-sync/releases/latest) while signed in to an account with repository access.
+1. Open [GitHub Releases](https://github.com/junt1458/z5-nas-sync/releases/latest) (no sign-in required).
 2. Download `CameraSync-Setup-<version>-win-x64.exe` and run it. The installer is self-contained: no separate .NET runtime or administrator rights are required. It installs into `%LOCALAPPDATA%\Programs\CameraSync`, adds Start menu entries, and honors the startup setting (enabled on a fresh install).
 3. Launch Camera Sync from the Start menu. The tray icon shows the installed version and **Check for updates…** opens the latest release in your browser.
 
@@ -13,7 +15,7 @@ Initial prototype; verify both camera storage roots on actual hardware before tr
 
 **Uninstall:** exit the tray application, then use Windows Settings → Apps → Installed apps → Camera Sync → Uninstall, or the Start menu uninstall shortcut. Application files, shortcuts and the CameraSync startup registry value are removed. NAS photos, SD card markers and local settings/history are deliberately preserved, so reinstalling can resume prior syncs. For an explicit clean reset after uninstall, back up and manually remove `%LOCALAPPDATA%\CameraSync`; this does not remove NAS files.
 
-The repository is private: browser sign-in is required to download updates. There is no unattended auto-update or embedded GitHub credential. The installer is currently unsigned, so Windows may display a publisher/SmartScreen warning. Verify the source and the SHA-256 file published beside the installer before running it.
+The repository is public. Updates are downloaded from GitHub Releases in the browser; no embedded GitHub credential or unattended auto-update is used. The installer is currently unsigned, so Windows may display a publisher/SmartScreen warning. Verify the source and the SHA-256 file published beside the installer before running it.
 
 ### Silent deployment
 
