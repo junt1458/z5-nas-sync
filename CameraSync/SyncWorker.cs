@@ -64,7 +64,7 @@ internal sealed class SyncWorker(Func<int> takeRequest, CancellationToken token)
                     devices = MediaDevice.GetDevices().ToArray();
                     var match = Normalize(settings.CameraName);
                     if (match.Length == 0) throw new InvalidOperationException("Camera name is empty.");
-                    var matching = devices.Where(d => CardRegistry.IsCameraDevice(d.DeviceId, d.FriendlyName, settings.CameraName))
+                    var matching = devices.Where(d => SourceDetection.IsCameraDevice(d.DeviceId, d.FriendlyName, settings.CameraName))
                         .GroupBy(d => d.DeviceId, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToArray();
                     detectionError = false;
                     if (matching.Length == 0)
