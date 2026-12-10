@@ -36,6 +36,15 @@ internal sealed class Archive : IDisposable
                     relative_path TEXT NOT NULL, size INTEGER NOT NULL,
                     PRIMARY KEY(destination, sha256)
                 );
+                CREATE TABLE IF NOT EXISTS source_cache (
+                    destination TEXT NOT NULL, card TEXT NOT NULL, source_path TEXT NOT NULL,
+                    size INTEGER NOT NULL, modified INTEGER NOT NULL, sha256 TEXT NOT NULL,
+                    PRIMARY KEY(destination, card, source_path, size, modified)
+                );
+                CREATE TABLE IF NOT EXISTS camera_seen (
+                    destination TEXT NOT NULL, sha256 TEXT NOT NULL,
+                    PRIMARY KEY(destination, sha256)
+                );
                 """;
             cmd.ExecuteNonQuery();
         }
@@ -75,13 +84,73 @@ internal sealed class Archive : IDisposable
     private static bool Matches(string path, long size, string hash) =>
         File.Exists(path) && new FileInfo(path).Length == size && Hash(path) == hash;
 
-    public bool Import(string name, long expectedSize, DateTime modified, Action<Stream> download, CancellationToken token)
+    internal bool WasSeenOnCamera(string path)
+    {
+        string hash = Hash(path);
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = "SELECT 1 FROM camera_seen WHERE destination=$root AND sha256=$hash";
+        cmd.Parameters.AddWithValue("$root", root);
+        cmd.Parameters.AddWithValue("$hash", hash);
+        return cmd.ExecuteScalar() != null;
+    }
+
+    private void RecordSource(string? card, string sourcePath, long size, DateTime modified, string hash, bool camera)
+    {
+        using var cmd = db.CreateCommand();
+        if (camera)
+        {
+            cmd.CommandText = "INSERT OR IGNORE INTO camera_seen VALUES ($root,$hash)";
+            cmd.Parameters.AddWithValue("$root", root);
+            cmd.Parameters.AddWithValue("$hash", hash);
+            cmd.ExecuteNonQuery();
+            cmd.Parameters.Clear();
+        }
+        if (card == null || modified.Year < 1980) return;
+        cmd.CommandText = """
+            INSERT INTO source_cache VALUES ($root,$card,$path,$size,$modified,$hash)
+            ON CONFLICT(destination,card,source_path,size,modified) DO UPDATE SET sha256=excluded.sha256
+            """;
+        cmd.Parameters.AddWithValue("$root", root);
+        cmd.Parameters.AddWithValue("$card", card);
+        cmd.Parameters.AddWithValue("$path", sourcePath);
+        cmd.Parameters.AddWithValue("$size", size);
+        cmd.Parameters.AddWithValue("$modified", modified.Ticks);
+        cmd.Parameters.AddWithValue("$hash", hash);
+        cmd.ExecuteNonQuery();
+    }
+
+    private bool Cached(string? card, string sourcePath, long size, DateTime modified)
+    {
+        if (card == null || modified.Year < 1980) return false;
+        using var cmd = db.CreateCommand();
+        cmd.CommandText = """
+            SELECT sha256 FROM source_cache
+            WHERE destination=$root AND card=$card AND source_path=$path AND size=$size AND modified=$modified
+            """;
+        cmd.Parameters.AddWithValue("$root", root);
+        cmd.Parameters.AddWithValue("$card", card);
+        cmd.Parameters.AddWithValue("$path", sourcePath);
+        cmd.Parameters.AddWithValue("$size", size);
+        cmd.Parameters.AddWithValue("$modified", modified.Ticks);
+        if (cmd.ExecuteScalar() is not string hash) return false;
+        string? relative = Lookup(hash);
+        // Validate the destination content, not merely the local history.
+        return relative != null && Matches(Path.Combine(root, relative), size, hash);
+    }
+
+    public bool Import(string name, long expectedSize, DateTime modified, Action<Stream> download, CancellationToken token, string? card = null, string sourcePath = "", bool camera = false, bool forceVerify = false)
     {
         name = Path.GetFileName(name);
         if (string.IsNullOrWhiteSpace(name) || !IsMedia(name) ||
             name.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || name.EndsWith('.') || name.EndsWith(' '))
             throw new IOException("Invalid camera filename.");
         if (expectedSize <= 0) throw new IOException("Camera returned an invalid file size.");
+
+        if (!forceVerify && Cached(card, sourcePath, expectedSize, modified))
+        {
+            SyncWorker.Log($"Cached duplicate: {sourcePath}");
+            return false;
+        }
 
         string local = Path.Combine(Settings.DataDirectory, Guid.NewGuid().ToString("N") + ".partial");
         string partial = Path.Combine(staging, Guid.NewGuid().ToString("N") + ".partial");
@@ -96,6 +165,7 @@ internal sealed class Archive : IDisposable
             string? relative = Lookup(hash);
             if (relative != null && Matches(Path.Combine(root, relative), size, hash))
             {
+                RecordSource(card, sourcePath, size, modified, hash, camera);
                 SyncWorker.Log($"Duplicate: {name} -> {relative}");
                 return false;
             }
@@ -114,6 +184,7 @@ internal sealed class Archive : IDisposable
             {
                 if (!Matches(target, size, hash)) throw new IOException($"Conflicting archive file: {target}");
                 Remember(hash, target, size);
+                RecordSource(card, sourcePath, size, modified, hash, camera);
                 return false;
             }
 
@@ -129,6 +200,7 @@ internal sealed class Archive : IDisposable
             token.ThrowIfCancellationRequested();
             File.Move(partial, target, overwrite: false);
             Remember(hash, target, size);
+            RecordSource(card, sourcePath, size, modified, hash, camera);
             SyncWorker.Log($"Imported: {target} ({size} bytes)");
             return true;
         }
