@@ -11,6 +11,7 @@ internal sealed class Archive : IDisposable
     private readonly string root;
     private readonly string staging;
     private readonly SqliteConnection db;
+    private Dictionary<long, List<string>>? archiveBySize;
 
     public static bool IsMedia(string name) => Extensions.Contains(Path.GetExtension(name));
 
@@ -84,6 +85,64 @@ internal sealed class Archive : IDisposable
     private static bool Matches(string path, long size, string hash) =>
         File.Exists(path) && new FileInfo(path).Length == size && Hash(path) == hash;
 
+    // Index existing NAS files once per archive instance, including files moved or imported
+    // outside this application's SQLite history. Hash only candidates of identical length.
+    private void IndexArchive(CancellationToken token)
+    {
+        var index = new Dictionary<long, List<string>>();
+        var directories = new Stack<string>();
+        directories.Push(root);
+        while (directories.TryPop(out var directory))
+        {
+            token.ThrowIfCancellationRequested();
+            foreach (var child in Directory.EnumerateDirectories(directory))
+            {
+                token.ThrowIfCancellationRequested();
+                if (string.Equals(child, staging, StringComparison.OrdinalIgnoreCase) ||
+                    (File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0) continue;
+                directories.Push(child);
+            }
+            foreach (var path in Directory.EnumerateFiles(directory))
+            {
+                token.ThrowIfCancellationRequested();
+                if (!IsMedia(path)) continue;
+                var info = new FileInfo(path);
+                if ((info.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                if (!index.TryGetValue(info.Length, out var paths))
+                    index[info.Length] = paths = new List<string>();
+                paths.Add(path);
+            }
+        }
+        archiveBySize = index;
+    }
+
+    private string? FindExisting(long size, string hash, CancellationToken token)
+    {
+        var relative = Lookup(hash);
+        if (relative != null)
+        {
+            var path = Path.Combine(root, relative);
+            if (Matches(path, size, hash)) return path;
+        }
+
+        if (archiveBySize == null) IndexArchive(token);
+        if (!archiveBySize!.TryGetValue(size, out var candidates)) return null;
+        foreach (var candidate in candidates)
+        {
+            token.ThrowIfCancellationRequested();
+            if (Matches(candidate, size, hash)) return candidate;
+        }
+        return null;
+    }
+
+    private void IndexNew(string path, long size)
+    {
+        if (archiveBySize == null) return;
+        if (!archiveBySize.TryGetValue(size, out var candidates))
+            archiveBySize[size] = candidates = new List<string>();
+        candidates.Add(path);
+    }
+
     internal bool WasSeenOnCamera(string path)
     {
         string hash = Hash(path);
@@ -148,7 +207,7 @@ internal sealed class Archive : IDisposable
 
         if (!forceVerify && Cached(card, sourcePath, expectedSize, modified))
         {
-            SyncWorker.Log($"Cached duplicate: {sourcePath}");
+            SyncWorker.Log($"SKIP cache: {sourcePath} | {expectedSize} bytes | card={card}");
             return false;
         }
 
@@ -162,11 +221,12 @@ internal sealed class Archive : IDisposable
             long size = new FileInfo(local).Length;
             if (size != expectedSize) throw new IOException($"Incomplete download: {size}/{expectedSize}");
             string hash = Hash(local);
-            string? relative = Lookup(hash);
-            if (relative != null && Matches(Path.Combine(root, relative), size, hash))
+            string? existing = FindExisting(size, hash, token);
+            if (existing != null)
             {
+                Remember(hash, existing, size);
                 RecordSource(card, sourcePath, size, modified, hash, camera);
-                SyncWorker.Log($"Duplicate: {name} -> {relative}");
+                SyncWorker.Log($"SKIP SHA256: {sourcePath} | {size} bytes | SHA256={hash} | card={card ?? "unregistered"} -> {existing}");
                 return false;
             }
 
@@ -179,12 +239,16 @@ internal sealed class Archive : IDisposable
             Directory.CreateDirectory(directory);
             string target = Path.Combine(directory, name);
             if (File.Exists(target) && !Matches(target, size, hash))
+            {
+                SyncWorker.Log($"NAME COLLISION (different SHA256): {sourcePath} | incoming={hash} | existing={Hash(target)}");
                 target = Path.Combine(directory, Path.GetFileNameWithoutExtension(name) + "_" + hash + Path.GetExtension(name));
+            }
             if (File.Exists(target))
             {
                 if (!Matches(target, size, hash)) throw new IOException($"Conflicting archive file: {target}");
                 Remember(hash, target, size);
                 RecordSource(card, sourcePath, size, modified, hash, camera);
+                SyncWorker.Log($"SKIP existing target: {sourcePath} | SHA256={hash} -> {target}");
                 return false;
             }
 
@@ -199,9 +263,10 @@ internal sealed class Archive : IDisposable
                 File.SetLastWriteTime(partial, modified);
             token.ThrowIfCancellationRequested();
             File.Move(partial, target, overwrite: false);
+            IndexNew(target, size);
             Remember(hash, target, size);
             RecordSource(card, sourcePath, size, modified, hash, camera);
-            SyncWorker.Log($"Imported: {target} ({size} bytes)");
+            SyncWorker.Log($"NEW: {sourcePath} | {size} bytes | SHA256={hash} | card={card ?? "unregistered"} -> {target}");
             return true;
         }
         finally
