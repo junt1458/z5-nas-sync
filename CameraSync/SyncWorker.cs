@@ -100,7 +100,7 @@ internal sealed class SyncWorker(Func<int> takeRequest, CancellationToken token)
                     devices = [];
                 }
 
-                if (manual != 2) ScanReaders(settings, manual is 1 or 4);
+                if (manual != 2) ScanReaders(settings, manual is 1 or 4, manual == 4);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
             catch (Exception e) { status = "Error; see logs"; TryLog(e); }
@@ -229,7 +229,7 @@ internal sealed class SyncWorker(Func<int> takeRequest, CancellationToken token)
         finally { device.Disconnect(); }
     }
 
-    private void ScanReaders(Settings settings, bool manual)
+    private void ScanReaders(Settings settings, bool manual, bool force)
     {
         if (string.IsNullOrWhiteSpace(settings.Destination)) return;
         var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -244,7 +244,7 @@ internal sealed class SyncWorker(Func<int> takeRequest, CancellationToken token)
                 string key = root + "|" + card;
                 present.Add(key);
                 if (!readers.TryGetValue(key, out var session))
-                    readers[key] = session = new Session();
+                    readers[key] = session = new Session { Force = force };
                 if ((!settings.AutoSync && !manual && !session.Started) ||
                     session.Complete || DateTime.UtcNow < session.RetryAfter) continue;
                 RunAttempt(session, $"SD {root}", false, () =>
