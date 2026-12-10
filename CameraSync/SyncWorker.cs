@@ -64,13 +64,14 @@ internal sealed class SyncWorker(Func<int> takeRequest, CancellationToken token)
                     devices = MediaDevice.GetDevices().ToArray();
                     var match = Normalize(settings.CameraName);
                     if (match.Length == 0) throw new InvalidOperationException("Camera name is empty.");
-                    var matching = devices.Where(d => Normalize(d.FriendlyName ?? "").Contains(match)).ToArray();
+                    var matching = devices.Where(d => CardRegistry.IsCameraDevice(d.DeviceId, d.FriendlyName, settings.CameraName))
+                        .GroupBy(d => d.DeviceId, StringComparer.OrdinalIgnoreCase).Select(g => g.First()).ToArray();
                     detectionError = false;
                     if (matching.Length == 0)
                     {
                         if (camera.Started || camera.Complete) pendingMode = 0;
                         camera = new Session { Force = pendingMode == 4 };
-                        status = "Waiting for camera or registered SD card";
+                        if (readers.Count == 0) status = "Waiting for camera or registered SD card";
                     }
                     else if (matching.Length > 1) status = "Multiple matching cameras; disconnect extras";
                     else if (!camera.Complete && DateTime.UtcNow >= camera.RetryAfter)
@@ -169,12 +170,12 @@ internal sealed class SyncWorker(Func<int> takeRequest, CancellationToken token)
 
     private void ImportCamera(MediaDevice device, Settings settings, bool inspect, bool force)
     {
-        Log($"Device: {device.FriendlyName}; inspect={inspect}");
+        Log($"WPD camera scan: {device.FriendlyName}; id={device.DeviceId}; inspect={inspect}");
         device.Connect();
         try
         {
             using var archive = inspect ? null : new Archive(settings.Destination);
-            var roots = device.GetDirectories(@"\").ToArray();
+            var roots = device.GetDirectories(@"\").Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             if (roots.Length == 0) throw new IOException("No camera storage is visible.");
             var storages = new List<Storage>();
             foreach (var root in roots)
@@ -243,24 +244,27 @@ internal sealed class SyncWorker(Func<int> takeRequest, CancellationToken token)
             try
             {
                 string root = drive.RootDirectory.FullName;
+                string? identity = CardRegistry.ReaderIdentity(drive);
+                if (identity == null) continue;
                 string? card = CardRegistry.ReadDrive(root);
-                if (card == null) continue;
-                string key = root + "|" + card;
+                // Label-only cards are eligible but use full content verification, not the trusted-card cache.
+                string key = root + "|" + identity;
                 present.Add(key);
                 if (!readers.TryGetValue(key, out var session))
                     readers[key] = session = new Session { Force = force };
                 if ((!settings.AutoSync && !manual && !session.Started) ||
                     session.Complete || DateTime.UtcNow < session.RetryAfter) continue;
-                RunAttempt(session, $"SD {root}", false, () =>
+                Log($"READER scan: {root} | volume={drive.VolumeLabel} | identity={identity} | force={session.Force}");
+                RunAttempt(session, $"SD {root} ({drive.VolumeLabel})", false, () =>
                 {
                     using var archive = new Archive(settings.Destination);
-                    var paths = CardRegistry.MediaFiles(root).ToArray();
-                    if (CardRegistry.ReadDrive(root) != card) throw new IOException("SD card changed.");
+                    var paths = CardRegistry.MediaFiles(root).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                    if (CardRegistry.ReaderIdentity(drive) != identity) throw new IOException("SD card changed.");
                     progress = progress with { Total = paths.Length, Phase = "Importing" };
                     foreach (var path in paths)
                     {
                         token.ThrowIfCancellationRequested();
-                        if (CardRegistry.ReadDrive(root) != card) throw new IOException("SD card changed.");
+                        if (CardRegistry.ReaderIdentity(drive) != identity) throw new IOException("SD card changed.");
                         var info = new FileInfo(path);
                         var item = new MediaItem(info.Name, CardRegistry.SourcePath(root, path), info.Length,
                             info.LastWriteTime, output => { using var input = File.OpenRead(path); input.CopyTo(output); });
