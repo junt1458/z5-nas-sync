@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../../CameraSync/Archive.cs" Link="Archive.cs" />
+    <Compile Include="../../CameraSync/SourceDetection.cs" Link="SourceDetection.cs" />
     <Compile Include="../../CameraSync/NikonBackupHash.cs" Link="NikonBackupHash.cs" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.11" />
   </ItemGroup>
