@@ -1,0 +1,89 @@
+using MediaDevices;
+using System.Text;
+
+namespace CameraSync;
+
+internal static class CardRegistry
+{
+    public const string Marker = "CAMSYNC.ID";
+    private static string RegistryDirectory => Path.Combine(Settings.DataDirectory, "cards");
+    private static string? Parse(string? value) => Guid.TryParseExact(value?.Trim(), "N", out var id) ? id.ToString("N") : null;
+    private static bool Trusted(string id) => File.Exists(Path.Combine(RegistryDirectory, id));
+    private static void Trust(string id)
+    {
+        Directory.CreateDirectory(RegistryDirectory);
+        using var file = new FileStream(Path.Combine(RegistryDirectory, id), FileMode.CreateNew);
+    }
+    public static string NewId() => Guid.NewGuid().ToString("N");
+
+    public static string? ReadDrive(string root)
+    {
+        var path = Path.Combine(root, Marker);
+        if (!File.Exists(path) || new FileInfo(path).Length > 64) return null;
+        var id = Parse(File.ReadAllText(path));
+        return id != null && Trusted(id) ? id : null;
+    }
+
+    public static string? ReadCamera(MediaDevice device, string root, out bool markerExists)
+    {
+        var path = root.TrimEnd('\\', '/') + "\\" + Marker;
+        markerExists = device.FileExists(path);
+        if (!markerExists) return null;
+        if (device.GetFileInfo(path).Length > 64) return null;
+        using var bytes = new MemoryStream();
+        device.DownloadFile(path, bytes);
+        var id = Parse(Encoding.ASCII.GetString(bytes.ToArray()));
+        return id != null && Trusted(id) ? id : null;
+    }
+
+    public static void EnrollCamera(MediaDevice device, string root, string id)
+    {
+        var path = root.TrimEnd('\\', '/') + "\\" + Marker;
+        if (device.FileExists(path)) throw new IOException("Card marker already exists.");
+        using var content = new MemoryStream(Encoding.ASCII.GetBytes(id));
+        device.UploadFile(content, path);
+        using var verify = new MemoryStream();
+        device.DownloadFile(path, verify);
+        if (Parse(Encoding.ASCII.GetString(verify.ToArray())) != id)
+            throw new IOException("Card marker verification failed.");
+        Trust(id);
+    }
+
+    public static void EnrollDrive(string root, string id)
+    {
+        var path = Path.Combine(root, Marker);
+        using (var file = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+        {
+            file.Write(Encoding.ASCII.GetBytes(id));
+            file.Flush(true);
+        }
+        Trust(id);
+    }
+
+    public static string SourcePath(string root, string fullPath) =>
+        fullPath[root.Length..].TrimStart('\\', '/').Replace('/', '\\').ToUpperInvariant();
+
+    public static IEnumerable<DriveInfo> Drives()
+    {
+        foreach (var drive in DriveInfo.GetDrives())
+        {
+            bool ready;
+            try { ready = drive.DriveType == DriveType.Removable && drive.IsReady; }
+            catch (IOException) { ready = false; }
+            if (ready) yield return drive;
+        }
+    }
+
+    public static IEnumerable<string> MediaFiles(string root)
+    {
+        var dcim = Path.Combine(root, "DCIM");
+        if (!Directory.Exists(dcim)) yield break;
+        foreach (var path in Directory.EnumerateFiles(dcim, "*", new EnumerationOptions
+        {
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            IgnoreInaccessible = false
+        }))
+            if (Archive.IsMedia(path)) yield return path;
+    }
+}
