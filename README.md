@@ -3,7 +3,29 @@
 Nikon Z5 → Windows 10/11 → Samba NAS → Immich external library.
 Initial prototype; verify both camera storage roots on actual hardware before trusting unattended import.
 
-## Build / run
+## Install / update / uninstall (Windows x64)
+
+1. Open [GitHub Releases](https://github.com/junt1458/camera-sync/releases/latest) while signed in to an account with repository access.
+2. Download `CameraSync-Setup-<version>-win-x64.exe` and run it. The installer is self-contained: no separate .NET runtime or administrator rights are required. It installs into `%LOCALAPPDATA%\Programs\CameraSync`, adds Start menu entries, and honors the startup setting (enabled on a fresh install).
+3. Launch Camera Sync from the Start menu. The tray icon shows the installed version and **Check for updates…** opens the latest release in your browser.
+
+**Update:** wait for the current sync to finish, exit Camera Sync from the tray, download the newer installer, and run it over the existing installation. The installer uses a stable application ID and installation path; settings, SQLite history, SD card registrations and logs remain in `%LOCALAPPDATA%\CameraSync`. An active instance blocks install/uninstall rather than being forcibly terminated.
+
+**Uninstall:** exit the tray application, then use Windows Settings → Apps → Installed apps → Camera Sync → Uninstall, or the Start menu uninstall shortcut. Application files, shortcuts and the CameraSync startup registry value are removed. NAS photos, SD card markers and local settings/history are deliberately preserved, so reinstalling can resume prior syncs. For an explicit clean reset after uninstall, back up and manually remove `%LOCALAPPDATA%\CameraSync`; this does not remove NAS files.
+
+The repository is private: browser sign-in is required to download updates. There is no unattended auto-update or embedded GitHub credential. The installer is currently unsigned, so Windows may display a publisher/SmartScreen warning. Verify the source and the SHA-256 file published beside the installer before running it.
+
+### Silent deployment
+
+```powershell
+Start-Process .\CameraSync-Setup-0.1.0-win-x64.exe -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait
+```
+
+### Release process
+
+CI builds and smoke-tests install, in-place reinstall, startup preference preservation, and uninstall. On successful main builds, a GitHub release is created once per new version in `CameraSync/CameraSync.csproj` (e.g. `0.1.1` → `v0.1.1`). Existing release assets are not overwritten; bump the project version for the next release. The installer and SHA-256 checksum are also available in workflow artifacts. Release creation requires repository Actions permissions for the release job.
+
+## Build / run (development)
 
 Install .NET 8 SDK on Windows:
 
@@ -11,7 +33,7 @@ Install .NET 8 SDK on Windows:
 dotnet run --project CameraSync/CameraSync.csproj
 ```
 
-Or download the Windows build artifact from GitHub Actions, extract the entire directory to a permanent location (e.g. `%LOCALAPPDATA%\Programs\CameraSync`), and run `CameraSync.exe`. Do not move or delete the directory while startup is enabled.
+The portable build remains available from GitHub Actions for development/testing. Prefer the installer for normal use. If migrating from the portable build, exit it before installation; the installer updates the startup path and reuses local settings/history. Remove the old portable directory manually after confirming the installed version works.
 
 The application lives in the notification area. Right-click its icon:
 - **Settings**: enter an existing UNC path (e.g. `\\nas\photos\Nikon`) or mapped drive path. Windows handles SMB credentials. Enable/disable auto-sync and launch at sign-in independently.
@@ -29,7 +51,7 @@ Connect the powered-on Z5 via USB. The app polls WPD/PTP every five seconds, imp
 
 - Startup is enabled by default (including existing settings without the new field). On launch, the app registers its quoted executable path under `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, value `CameraSync`. No administrator rights or service are needed.
 - Turn off **Start Camera Sync when I sign in** in Settings to remove the registration. Exit only stops the running instance; it does not disable startup.
-- Use a stable extracted application directory. If registration fails, check Settings and the log. Windows startup policies or Task Manager settings may still prevent launch.
+- Use the installed application or a stable extracted development directory. If registration fails, check Settings and the log. Windows startup policies or Task Manager settings may still prevent launch.
 - The tray icon requests Windows notifications on sync start, successful completion, and the first error of a sync session. Completion shows new imports across retries, duplicates in the final scan, and storage-root count. Failed attempts retry after 30 seconds; they do not spam repeated start/error notices.
 - A new manual sync or camera reconnect starts a new session. Read-only inspections have separate completion/error notices. Windows notification preferences or Do Not Disturb may suppress balloons.
 - With auto-sync disabled, connecting the camera does not import; **Sync now** still works. Settings changes take effect after the current blocking import finishes.
