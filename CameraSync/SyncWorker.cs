@@ -19,6 +19,7 @@ internal sealed class SyncWorker(Func<int> takeRequest, CancellationToken token)
     public void Run()
     {
         bool completed = false;
+        int pendingMode = 0;
         DateTime retryAfter = DateTime.MinValue;
         while (!token.IsCancellationRequested)
         {
@@ -27,7 +28,7 @@ internal sealed class SyncWorker(Func<int> takeRequest, CancellationToken token)
             {
                 var settings = Settings.Load();
                 int manual = takeRequest();
-                if (manual != 0) { completed = false; retryAfter = DateTime.MinValue; }
+                if (manual != 0) { pendingMode = manual; completed = false; retryAfter = DateTime.MinValue; }
                 devices = MediaDevice.GetDevices().ToArray();
                 var match = Normalize(settings.CameraName);
                 if (match.Length == 0) throw new InvalidOperationException("Camera name is empty.");
@@ -36,17 +37,21 @@ internal sealed class SyncWorker(Func<int> takeRequest, CancellationToken token)
                 {
                     completed = false;
                     status = "Waiting for camera";
+                    if (manual == 0 && pendingMode != 2) pendingMode = 0;
                 }
                 else if (matching.Length > 1)
                     status = "Multiple matching cameras; disconnect extras";
                 else if (!completed && DateTime.UtcNow >= retryAfter)
                 {
-                    bool inspect = manual == 2 || string.IsNullOrWhiteSpace(settings.Destination)
-                        || (!settings.AutoSync && manual != 1);
+                    bool inspect = pendingMode == 2 || string.IsNullOrWhiteSpace(settings.Destination)
+                        || (!settings.AutoSync && pendingMode != 1);
+                    // Retain the requested mode across retries, including read-only inspection.
+                    pendingMode = inspect ? 2 : 1;
                     try
                     {
                         Import(matching[0], settings, inspect);
                         completed = true;
+                        pendingMode = 0;
                     }
                     catch
                     {
