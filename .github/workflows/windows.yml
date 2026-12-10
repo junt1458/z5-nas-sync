@@ -1,19 +1,120 @@
-name: Windows build
+name: Windows build and installer
 on:
   push:
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
+      - name: Read application version
+        id: version
+        shell: pwsh
+        run: |
+          [xml]$project = Get-Content CameraSync/CameraSync.csproj -Raw
+          $version = [string]$project.Project.PropertyGroup.Version
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid release version: $version" }
+          "version=$version" >> $env:GITHUB_OUTPUT
       - run: dotnet build CameraSync/CameraSync.csproj -c Release
       - run: dotnet publish CameraSync/CameraSync.csproj -c Release -r win-x64 --self-contained true -o publish
+      - name: Build installer
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $compiler)) {
+            choco install innosetup --version=6.7.1 --yes --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "Inno Setup installation failed" }
+          }
+          & $compiler "/DAppVersion=$env:APP_VERSION" installer/CameraSync.iss
+          if ($LASTEXITCODE -ne 0) { throw "Installer compilation failed" }
+          $setup = Get-Item "dist/CameraSync-Setup-$env:APP_VERSION-win-x64.exe"
+          $hash = (Get-FileHash $setup.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $($setup.Name)" | Set-Content "$($setup.FullName).sha256" -Encoding ascii
+      - name: Install, upgrade and uninstall smoke test
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          $setup = (Get-Item "dist/CameraSync-Setup-$env:APP_VERSION-win-x64.exe").FullName
+          $app = Join-Path $env:LOCALAPPDATA 'Programs\CameraSync'
+          $data = Join-Path $env:LOCALAPPDATA 'CameraSync'
+          $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+          $args = @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-','/LOG')
+          function Invoke-Checked([string]$exe, [string[]]$arguments) {
+            $process = Start-Process -FilePath $exe -ArgumentList $arguments -Wait -PassThru
+            if ($process.ExitCode -ne 0) { throw "$exe exited $($process.ExitCode)" }
+          }
+          Invoke-Checked $setup $args
+          if (-not (Test-Path "$app\CameraSync.exe")) { throw 'Missing installed app' }
+          if ((Get-ItemPropertyValue $run CameraSync) -ne ('"' + "$app\CameraSync.exe" + '"')) { throw 'Missing startup entry' }
+          New-Item -ItemType Directory -Force $data | Out-Null
+          $config = '{"Destination":"test-sentinel","CameraName":"Z 5","AutoSync":false,"StartWithWindows":false}'
+          Set-Content "$data\settings.json" $config -Encoding utf8NoBOM
+          Set-Content "$data\history.sqlite3" 'history-sentinel'
+          New-Item -ItemType Directory -Force "$data\cards" | Out-Null
+          Set-Content "$data\cards\test-card" 'card-sentinel'
+          Invoke-Checked $setup $args
+          if ((Get-Content "$data\settings.json" -Raw).Trim() -ne $config) { throw 'Settings changed on upgrade' }
+          if ((Get-Content "$data\history.sqlite3" -Raw).Trim() -ne 'history-sentinel') { throw 'History changed on upgrade' }
+          if (Get-ItemProperty $run -Name CameraSync -ErrorAction SilentlyContinue) { throw 'Disabled startup was not preserved' }
+          Set-Content "$data\settings.json" ($config.Replace('"StartWithWindows":false','"StartWithWindows":true')) -Encoding utf8NoBOM
+          Invoke-Checked "$app\CameraSync.exe" @('--configure-startup')
+          if (-not (Get-ItemProperty $run -Name CameraSync -ErrorAction SilentlyContinue)) { throw 'Startup entry not restored' }
+          $uninstaller = (Get-ChildItem "$app\unins*.exe" | Select-Object -First 1).FullName
+          Invoke-Checked $uninstaller @('/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/LOG')
+          if (Test-Path "$app\CameraSync.exe") { throw 'App not removed' }
+          if (Get-ItemProperty $run -Name CameraSync -ErrorAction SilentlyContinue) { throw 'Startup entry not removed' }
+          foreach ($file in @('settings.json','history.sqlite3','cards\test-card')) {
+            if (-not (Test-Path "$data\$file")) { throw "Data removed on uninstall: $file" }
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: camera-sync-win-x64
           path: publish/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: camera-sync-installer-win-x64
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: camera-sync-installer-win-x64
+          path: dist
+      - name: Publish installer once per version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          APP_VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v$APP_VERSION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists; bump the project Version for a new release."
+            exit 0
+          fi
+          gh release create "$tag" --target "$GITHUB_SHA" --title "Camera Sync $APP_VERSION" --generate-notes dist/*.exe dist/*.sha256
