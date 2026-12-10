@@ -8,13 +8,23 @@ namespace CameraSync;
 internal static class Program
 {
     [STAThread]
-    static void Main()
+    static int Main(string[] args)
     {
         using var mutex = new Mutex(true, @"Local\CameraSync", out bool first);
-        if (!first) return;
+        if (!first) return args.Contains("--configure-startup") ? 1 : 0;
+        if (args.Contains("--configure-startup"))
+        {
+            try { TrayApp.ApplyStartup(Settings.Load().StartWithWindows); return 0; }
+            catch (Exception e)
+            {
+                try { Directory.CreateDirectory(Settings.DataDirectory); SyncWorker.Log("Startup registration: " + e); } catch { }
+                return 1;
+            }
+        }
         ApplicationConfiguration.Initialize();
         using var app = new TrayApp();
         Application.Run(app);
+        return 0;
     }
 }
 
@@ -64,7 +74,17 @@ internal sealed class TrayApp : ApplicationContext
         menu.Items.Add("Register SD card…", null, (_, _) => RegisterCard());
         menu.Items.Add("Inspect camera (read only)", null, (_, _) => Interlocked.Exchange(ref request, 2));
         menu.Items.Add("Open logs", null, (_, _) => Process.Start(new ProcessStartInfo(Settings.DataDirectory) { UseShellExecute = true }));
-        menu.Items.Add("Exit", null, (_, _) => ExitThread());
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add($"Version {Application.ProductVersion.Split('+')[0]}").Enabled = false;
+        menu.Items.Add("Check for updates…", null, (_, _) => OpenUpdates());
+        menu.Items.Add("Exit", null, (_, _) =>
+        {
+            if (worker.Progress.Phase is "Scanning" or "Importing" &&
+                MessageBox.Show("A sync is in progress. Wait for completion before updating. Exit anyway?",
+                    "Camera Sync", MessageBoxButtons.YesNo, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.Yes)
+                return;
+            ExitThread();
+        });
         icon = new NotifyIcon { Icon = SystemIcons.Application, Text = "Camera Sync", ContextMenuStrip = menu, Visible = true };
         icon.DoubleClick += (_, _) => ShowDashboard();
         uiTimer = new System.Windows.Forms.Timer { Interval = 500 };
@@ -85,6 +105,12 @@ internal sealed class TrayApp : ApplicationContext
         thread = new Thread(worker.Run) { IsBackground = true, Name = "WPD importer" };
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
+    }
+
+    private static void OpenUpdates()
+    {
+        try { Process.Start(new ProcessStartInfo("https://github.com/junt1458/camera-sync/releases/latest") { UseShellExecute = true }); }
+        catch (Exception e) { MessageBox.Show(e.Message, "Could not open updates"); }
     }
 
     private void ShowDashboard()
@@ -165,7 +191,7 @@ internal sealed class TrayApp : ApplicationContext
         }
     }
 
-    private static void ApplyStartup(bool enabled)
+    internal static void ApplyStartup(bool enabled)
     {
         const string keyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string valueName = "CameraSync";
