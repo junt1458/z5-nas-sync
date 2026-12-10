@@ -51,7 +51,7 @@ internal sealed class SyncWorker(Func<int> takeRequest, CancellationToken token)
                 if (manual != 0)
                 {
                     ResetSession();
-                    pendingMode = manual;
+                    pendingMode = manual == 3 ? 0 : manual;
                 }
 
                 var settings = Settings.Load();
