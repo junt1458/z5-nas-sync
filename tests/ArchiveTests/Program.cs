@@ -15,6 +15,34 @@ internal static class Program
         if (!condition) throw new Exception(message);
     }
 
+    // Synthetic TIFF/EXIF with the observed Nikon Z5 MakerNote layout; no user photos.
+    static byte[] Fixture(bool jpeg, byte card)
+    {
+        var t = new byte[512];
+        void U16(int p, ushort v) => System.Buffers.Binary.BinaryPrimitives.WriteUInt16LittleEndian(t.AsSpan(p, 2), v);
+        void U32(int p, uint v) => System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(t.AsSpan(p, 4), v);
+        void Entry(int p, ushort tag, ushort type, uint count, uint value)
+        {
+            U16(p, tag); U16(p+2, type); U32(p+4, count); U32(p+8, value);
+        }
+        "II"u8.CopyTo(t); U16(2,42); U32(4,8); U16(8,3);
+        Entry(10,0x010f,2,18,64); Entry(22,0x0110,2,10,84); Entry(34,0x8769,4,1,100);
+        "NIKON CORPORATION\0"u8.CopyTo(t.AsSpan(64));
+        "NIKON Z 5\0"u8.CopyTo(t.AsSpan(84));
+        U16(100,1); Entry(102,0x927c,7,220,128);
+        "Nikon\0\u0002\u0011\0\0"u8.CopyTo(t.AsSpan(128));
+        "II"u8.CopyTo(t.AsSpan(138)); U16(140,42); U32(142,8); U16(146,1);
+        Entry(148,0x00b8,7,172,26);
+        "0100"u8.CopyTo(t.AsSpan(164)); t[168]=card; t[170]=100; t[172]=145;
+        if (!jpeg) return t;
+        var result = new byte[t.Length + 14];
+        result[0]=0xff; result[1]=0xd8; result[2]=0xff; result[3]=0xe1;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt16BigEndian(result.AsSpan(4,2), (ushort)(t.Length+8));
+        "Exif\0\0"u8.CopyTo(result.AsSpan(6));
+        t.CopyTo(result,12); result[^2]=0xff; result[^1]=0xd9;
+        return result;
+    }
+
     static void Main()
     {
         var work = Path.Combine(Path.GetTempPath(), "camera-sync-test-" + Guid.NewGuid().ToString("N"));
@@ -64,6 +92,27 @@ internal static class Program
                 File.Delete(moved);
                 Check(Put(a, "slot1", "DSC_0001.NEF", raw, date), "deleted archive must be restored");
                 Check(Count() == 3, "restored original");
+            }
+            using (var a = new Archive(root))
+            {
+                foreach (bool jpeg in new[] { false, true })
+                {
+                    string ext = jpeg ? ".JPG" : ".NEF";
+                    var first = Fixture(jpeg, 0);
+                    var second = Fixture(jpeg, 1);
+                    var h = NikonBackupHash.Compute(first, ext);
+                    Check(h != null && h == NikonBackupHash.Compute(second, ext), "Nikon slot field must normalize");
+                    Check(Put(a, "slot1", "DSC_0145"+ext, first, date), "first Nikon backup must import");
+                    Check(!Put(a, "slot2", "DSC_0145"+ext, second, date), "second Nikon backup must skip");
+                    var before = reads;
+                    Check(!Put(a, "slot2", "DSC_0145"+ext, second, date), "Nikon backup cache must skip");
+                    Check(reads == before, "Nikon backup cache must reference retained raw hash");
+                    second[jpeg ? 512 : 500] = 99;
+                    Check(h != NikonBackupHash.Compute(second, ext), "non-slot changes must not normalize");
+                    Check(Put(a, "slot2", "DSC_0145"+ext, second, date, true), "different image must import");
+                    Check(NikonBackupHash.Compute(Fixture(jpeg, 2), ext) == null, "unknown slot value must fail closed");
+                    Check(first[jpeg ? 180 : 168] == 0, "original not modified");
+                }
             }
             Console.WriteLine("All archive dedup regression tests passed.");
         }
