@@ -116,7 +116,7 @@ internal sealed class Archive : IDisposable
         archiveBySize = index;
     }
 
-    private string? FindExisting(long size, string hash, CancellationToken token)
+    private string? FindExisting(long size, string hash, string source, string extension, CancellationToken token)
     {
         var relative = Lookup(hash);
         if (relative != null)
@@ -127,13 +127,28 @@ internal sealed class Archive : IDisposable
 
         if (archiveBySize == null) IndexArchive(token);
         if (!archiveBySize!.TryGetValue(size, out var candidates)) return null;
+        string? normalized = null;
+        bool triedNormalization = false;
         foreach (var candidate in candidates)
         {
             token.ThrowIfCancellationRequested();
             if (Matches(candidate, size, hash)) return candidate;
+            if (!File.Exists(candidate) || new FileInfo(candidate).Length != size) continue;
+            string candidateExtension = Path.GetExtension(candidate);
+            if (!string.Equals(extension, candidateExtension, StringComparison.OrdinalIgnoreCase) &&
+                !(IsJpeg(extension) && IsJpeg(candidateExtension))) continue;
+            if (!triedNormalization)
+            {
+                normalized = NikonBackupHash.Compute(source, extension);
+                triedNormalization = true;
+            }
+            if (normalized != null && NikonBackupHash.Compute(candidate, candidateExtension) == normalized)
+                return candidate;
         }
         return null;
     }
+
+    private static bool IsJpeg(string extension) => extension.Equals(".jpg", StringComparison.OrdinalIgnoreCase) || extension.Equals(".jpeg", StringComparison.OrdinalIgnoreCase);
 
     private void IndexNew(string path, long size)
     {
@@ -153,7 +168,7 @@ internal sealed class Archive : IDisposable
         return cmd.ExecuteScalar() != null;
     }
 
-    private void RecordSource(string? card, string sourcePath, long size, DateTime modified, string hash, bool camera)
+    private void RecordSource(string? card, string sourcePath, long size, DateTime modified, string hash, bool camera, string? originalHash = null)
     {
         using var cmd = db.CreateCommand();
         if (camera)
@@ -162,6 +177,11 @@ internal sealed class Archive : IDisposable
             cmd.Parameters.AddWithValue("$root", root);
             cmd.Parameters.AddWithValue("$hash", hash);
             cmd.ExecuteNonQuery();
+            if (originalHash != null && originalHash != hash)
+            {
+                cmd.Parameters["$hash"].Value = originalHash;
+                cmd.ExecuteNonQuery();
+            }
             cmd.Parameters.Clear();
         }
         if (card == null || modified.Year < 1980) return;
@@ -221,12 +241,15 @@ internal sealed class Archive : IDisposable
             long size = new FileInfo(local).Length;
             if (size != expectedSize) throw new IOException($"Incomplete download: {size}/{expectedSize}");
             string hash = Hash(local);
-            string? existing = FindExisting(size, hash, token);
+            string? existing = FindExisting(size, hash, local, Path.GetExtension(name), token);
             if (existing != null)
             {
-                Remember(hash, existing, size);
-                RecordSource(card, sourcePath, size, modified, hash, camera);
-                SyncWorker.Log($"SKIP SHA256: {sourcePath} | {size} bytes | SHA256={hash} | card={card ?? "unregistered"} -> {existing}");
+                string archivedHash = Hash(existing);
+                // Cache the actual bytes retained on NAS; the camera history also records the incoming raw hash.
+                Remember(archivedHash, existing, size);
+                RecordSource(card, sourcePath, size, modified, archivedHash, camera, hash);
+                string reason = archivedHash == hash ? "SHA256" : "NIKON BACKUP";
+                SyncWorker.Log($"SKIP {reason}: {sourcePath} | {size} bytes | SHA256={hash} | archived={archivedHash} | card={card ?? "unregistered"} -> {existing}");
                 return false;
             }
 
