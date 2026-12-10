@@ -5,7 +5,7 @@ Initial prototype; verify both camera storage roots on actual hardware before tr
 
 ## Install / update / uninstall (Windows x64)
 
-1. Open [GitHub Releases](https://github.com/junt1458/camera-sync/releases/latest) while signed in to an account with repository access.
+1. Open [GitHub Releases](https://github.com/junt1458/z5-nas-sync/releases/latest) while signed in to an account with repository access.
 2. Download `CameraSync-Setup-<version>-win-x64.exe` and run it. The installer is self-contained: no separate .NET runtime or administrator rights are required. It installs into `%LOCALAPPDATA%\Programs\CameraSync`, adds Start menu entries, and honors the startup setting (enabled on a fresh install).
 3. Launch Camera Sync from the Start menu. The tray icon shows the installed version and **Check for updates…** opens the latest release in your browser.
 
