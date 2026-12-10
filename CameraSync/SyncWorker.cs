@@ -211,7 +211,11 @@ internal sealed class SyncWorker(Func<int> takeRequest, CancellationToken token)
                 foreach (var item in storage.Files)
                 {
                     if (inspect) { Log($"{storage.Root} | {item.RelativePath} | {item.Size} bytes | {item.Modified:O}"); progress = progress with { Processed = progress.Processed + 1 }; }
-                    else Process(archive!, item, storage.Card, true, force);
+                    else
+                    {
+                        Log($"SOURCE storage={storage.Root} | {item.RelativePath} | {item.Size} bytes");
+                        Process(archive!, item, storage.Card, true, force);
+                    }
                 }
                 if (!inspect && storage.Enroll && storage.Files.Length > 0 && progress.Errors == before)
                 {
